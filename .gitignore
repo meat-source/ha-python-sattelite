@@ -1,0 +1,11 @@
+/.idea/
+/.venv/
+/venv/
+/.env/
+/env/
+/configs/
+/logs/*
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
