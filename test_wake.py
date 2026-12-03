@@ -7,8 +7,9 @@ from unittest.mock import patch
 
 import numpy as np
 
+from satellite.audio.command_text import CommandTextProcessor
 from satellite.audio.player import PortAudioPlayer
-from satellite.audio.stt_vosk import Command, VoiceDecoder, wake_pattern
+from satellite.audio.stt_vosk import Command, VoiceDecoder
 from satellite.config.settings import ConfigManager
 from satellite.core.events import EventBus
 from satellite.core.state import State, StateMachine
@@ -47,8 +48,8 @@ class WakeTests(TestCase):
 
     def test_partial_wake_replays_bounded_history_and_submits_only_command(self) -> None:
         wake = ScriptedRecognizer({}, {b"wake": "[unk] жорик [unk]"})
-        cmd = ScriptedRecognizer({b"prior": "выключи свет", b"end": "фон Жорик, включи свет!"})
-        decoder = VoiceDecoder(wake, cmd, wake_pattern("жора, Жорик"), self.bus, self.state, 3)
+        cmd = ScriptedRecognizer({b"prior": "выключи свет", b"end": "включи Жорик, свет!"})
+        decoder = VoiceDecoder(wake, cmd, "жора, Жорик", self.bus, self.state, 3)
         for chunk in (b"old", b"prior", b"begin", b"wake"):
             decoder.feed(chunk, 1.0)
         self.assertEqual(cmd.inputs, [b"prior", b"begin", b"wake"])
@@ -65,13 +66,13 @@ class WakeTests(TestCase):
 
     def test_final_wake_with_pause_and_timeout_without_input(self) -> None:
         wake = ScriptedRecognizer({b"wake": "жора"})
-        cmd = ScriptedRecognizer({b"wake": "«Жора!»", b"later": "— включи радио."})
-        decoder = VoiceDecoder(wake, cmd, wake_pattern("жора"), self.bus, self.state, 30)
+        cmd = ScriptedRecognizer({b"wake": "«Норов!»", b"later": "— включи шоры."})
+        decoder = VoiceDecoder(wake, cmd, "жора", self.bus, self.state, 30)
         decoder.feed(b"wake", 1.0)
         self.assertEqual(self.state.current, State.LISTENING)
         self.assertFalse(self.commands)
         decoder.feed(b"later", 4.0)
-        self.assertEqual(self.commands, [Command("включи радио")])
+        self.assertEqual(self.commands, [Command("включи шоры")])
         self.assertTrue(self.state.transition(State.IDLE))
         decoder.feed(b"wake", 10.0)
         decoder.expire(17.99)
@@ -120,6 +121,28 @@ class WakeTests(TestCase):
             self.assertTrue(self.state.transition(State.LISTENING))
             self.assertIsNone(player._cue)
             player.close()
+
+
+class CommandTextTests(TestCase):
+    def test_distorted_wake_in_any_position(self) -> None:
+        processor = CommandTextProcessor("жора")
+        for raw in ("норов включи музыку", "включи ижора музыку", "включи музыку норов",
+                    "включи музыку жоры!"):
+            with self.subTest(raw=raw):
+                self.assertEqual(processor.process(raw), ("включи музыку", True))
+
+    def test_global_best_and_multiword_alias(self) -> None:
+        processor = CommandTextProcessor("жора, эй жорик")
+        self.assertEqual(processor.process("норов включи жора музыку"), ("норов включи музыку", True))
+        self.assertEqual(processor.process("включи эй жорек музыку"), ("включи музыку", True))
+
+    def test_replacements_run_once_and_only_after_wake_removal(self) -> None:
+        processor = CommandTextProcessor("жора")
+        with patch.dict("satellite.audio.replacements.WORD_REPLACEMENTS", {"норов": "шум", "включи": "старт"}):
+            self.assertEqual(processor.process("Вклечи   норов   Музыкау Алиса"),
+                             ("включи музыку Алиса", True))
+        self.assertEqual(processor.process("свет"), ("свет", False))
+        self.assertEqual(processor.process("ижора"), ("", True))
 
 
 if __name__ == "__main__":

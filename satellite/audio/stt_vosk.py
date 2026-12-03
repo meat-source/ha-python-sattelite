@@ -21,12 +21,12 @@ from satellite.config.settings import Settings, device_id, wake_aliases
 from satellite.core.events import EventBus
 from satellite.core.state import State, StateChanged, StateMachine
 
+from .command_text import CommandTextProcessor
 from .devices import sample_rate
 from .interfaces import AudioInput
 
 log = logging.getLogger(__name__)
 COMMAND_TIMEOUT = 8.0
-EDGE_PUNCTUATION = re.compile(r"^[\s\W_]+|[\s\W_]+$")
 
 
 @dataclass(frozen=True)
@@ -65,11 +65,13 @@ class SpeechRecognizer(Protocol):
 class VoiceDecoder:
     """Route live PCM by state; replay recent PCM once on activation."""
 
-    def __init__(self, wake_rec: SpeechRecognizer, cmd_rec: SpeechRecognizer, pattern: re.Pattern[str],
+    def __init__(self, wake_rec: SpeechRecognizer, cmd_rec: SpeechRecognizer, wake_word: str,
                  bus: EventBus, state: StateMachine, preroll_chunks: int) -> None:
         self._wake = wake_rec
         self._cmd = cmd_rec
-        self._pattern = pattern
+        self._pattern = wake_pattern(wake_word)
+        self._command_text = CommandTextProcessor(wake_word)
+        self._wake_removed = False
         self._bus = bus
         self._state = state
         self._preroll: deque[bytes] = deque(maxlen=preroll_chunks)
@@ -79,6 +81,7 @@ class VoiceDecoder:
         self._wake.Reset()
         self._cmd.Reset()
         self._preroll.clear()
+        self._wake_removed = False
 
     def expire(self, now: float) -> None:
         if self._state.current is State.LISTENING and now >= self._deadline:
@@ -110,30 +113,25 @@ class VoiceDecoder:
             return
         log.info("Wake word detected: %r; listening for a command", alias)
         self._reset()
-        wake_seen = False
         for pcm in history:
-            # Do not submit completed utterances from before the wake word.
-            done, matched = self._feed_command(pcm, require_wake=not wake_seen)
-            if done:
+            if self._feed_command(pcm, replay=True):
                 break
-            wake_seen = wake_seen or matched
 
-    def _feed_command(self, pcm: bytes, *, require_wake: bool = False) -> tuple[bool, bool]:
+    def _feed_command(self, pcm: bytes, *, replay: bool = False) -> bool:
         if not self._cmd.AcceptWaveform(pcm):
-            return False, False
-        text = json.loads(self._cmd.Result()).get("text", "")
-        match = self._pattern.search(text)
-        if require_wake and match is None:
-            return False, False
-        if match:
-            text = text[match.end():]
-        text = EDGE_PUNCTUATION.sub("", text)
+            return False
+        raw = json.loads(self._cmd.Result()).get("text", "")
+        text, matched = self._command_text.process(raw, find_wake=not self._wake_removed)
+        if replay and not (self._wake_removed or matched):
+            # Do not submit a completed pre-roll segment without a wake candidate.
+            return False
+        self._wake_removed |= matched
         if text and self._state.transition(State.PROCESSING):
             self._reset()
             log.info("Recognized command for Home Assistant: %r", text)
             self._bus.publish(Command(text))
-            return True, match is not None
-        return False, match is not None
+            return True
+        return False
 
 
 class VoskRecognizer(AudioInput):
@@ -141,7 +139,6 @@ class VoskRecognizer(AudioInput):
         self._settings = settings
         self._bus = bus
         self._state = state
-        self._pattern = wake_pattern(settings.wake_word)
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._muted = threading.Event()
@@ -189,7 +186,7 @@ class VoskRecognizer(AudioInput):
             rate = sample_rate(self._settings.input_device, "input")
             wake_rec, cmd_rec = make_recognizers(model, rate, self._settings.wake_word)
             blocksize = rate // 20
-            decoder = VoiceDecoder(wake_rec, cmd_rec, self._pattern, self._bus, self._state,
+            decoder = VoiceDecoder(wake_rec, cmd_rec, self._settings.wake_word, self._bus, self._state,
                                    preroll_chunks=round(1.5 * rate / blocksize))
             if self._stop.is_set():
                 return
