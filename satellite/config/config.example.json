@@ -1,7 +1,8 @@
 {
   "ha_url": "http://192.168.1.4:80",
   "ha_token": "*******",
-  "wake_word": "жора",
+  "wake_word": "жора, жорик",
+  "wake_sound_path": "",
   "vosk_model_path": "vosk-model-small-ru-0.22",
   "tts_platform": "tts.silero_tts_enhanced",
   "input_device": "default",

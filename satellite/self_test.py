@@ -4,13 +4,12 @@ from dataclasses import dataclass
 
 import numpy as np
 import sounddevice as sd
-from vosk import KaldiRecognizer
 
 import httpx
 
 from satellite.audio.devices import check_devices, sample_rate
-from satellite.audio.stt_vosk import load_model, wake_pattern
-from satellite.config.settings import Settings, device_id
+from satellite.audio.stt_vosk import load_model, make_recognizers, wake_pattern
+from satellite.config.settings import Settings, device_id, wake_aliases
 from satellite.core.events import EventBus
 from satellite.core.ha_client import HomeAssistantClient
 from satellite.core.state import State, StateMachine
@@ -105,13 +104,14 @@ def self_test(settings: Settings) -> None:
     state = StateMachine(EventBus())
     for target in (State.LISTENING, State.PROCESSING, State.SPEAKING, State.IDLE):
         require(state.transition(target), "Invalid state transition")
-    match = wake_pattern(settings.wake_word).search(f"before {settings.wake_word.upper()} text")
-    require(match is not None, "Wake word did not match")
+    pattern = wake_pattern(settings.wake_word)
+    for alias in wake_aliases(settings.wake_word):
+        require(pattern.search(f"before {alias.upper()} text") is not None, "Wake alias did not match")
     log.info("Configuration, state machine, wake word and mocked Conversation/TTS passed")
     test_api()
     test_audio(settings)
     model = load_model(settings.vosk_model_path)
     rate = sample_rate(settings.input_device, "input")
-    recognizer = KaldiRecognizer(model, rate)
-    recognizer.AcceptWaveform(bytes(rate // 5))
+    for recognizer in make_recognizers(model, rate, settings.wake_word):
+        recognizer.AcceptWaveform(bytes((rate // 10) * 2))
     log.info("Self-test passed, including native Vosk initialization")

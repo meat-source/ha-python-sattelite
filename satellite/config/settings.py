@@ -17,6 +17,14 @@ def device_id(value: Device) -> int | None:
     return value if isinstance(value, int) else None
 
 
+def wake_aliases(value: str) -> tuple[str, ...]:
+    aliases = tuple(dict.fromkeys(phrase for item in value.split(",")
+                                  if (phrase := " ".join(item.lower().split()))))
+    if not aliases or any("[unk]" in alias for alias in aliases):
+        raise ValueError("wake_word must contain at least one phrase and must not contain [unk]")
+    return aliases
+
+
 @dataclass(frozen=True)
 class Settings:
     ha_url: str
@@ -32,6 +40,7 @@ class Settings:
     server_port: int
     server_host: str
     media_api_token: str
+    wake_sound_path: Path | None = None
 
     def __post_init__(self) -> None:
         url = urlsplit(self.ha_url)
@@ -39,8 +48,9 @@ class Settings:
                 or url.username is not None or url.query or url.fragment):
             raise ValueError("ha_url must be an HTTP(S) base URL without credentials")
         _ = url.port  # validate an explicit port
-        if not self.wake_word.strip() or not self.tts_platform.strip():
-            raise ValueError("wake_word and tts_platform must not be empty")
+        wake_aliases(self.wake_word)
+        if not self.tts_platform.strip():
+            raise ValueError("tts_platform must not be empty")
         for value in (self.input_device, self.output_device):
             if value != "default" and (type(value) is not int or value < 0):
                 raise ValueError("audio device must be 'default' or a nonnegative integer")
@@ -68,17 +78,23 @@ class ConfigManager:
             raise ValueError("config.json must contain an object")
         merged = {**defaults, **values}
         for name in ("ha_url", "ha_token", "wake_word", "vosk_model_path", "tts_platform",
-                     "server_host", "media_api_token"):
+                     "server_host", "media_api_token", "wake_sound_path"):
             if not isinstance(merged[name], str):
                 raise ValueError(f"{name} must be a string")
         merged["vosk_model_path"] = self.path.parent / Path(merged["vosk_model_path"])
+        sound = merged["wake_sound_path"].strip()
+        merged["wake_sound_path"] = self.path.parent / Path(sound) if sound else None
         return Settings(**merged)
 
     def save(self, settings: Settings) -> None:
         values = asdict(settings)
-        path = settings.vosk_model_path
-        values["vosk_model_path"] = (path.relative_to(self.path.parent).as_posix()
-                                    if path.is_relative_to(self.path.parent) else path.as_posix())
+        for name, path in (("vosk_model_path", settings.vosk_model_path),
+                           ("wake_sound_path", settings.wake_sound_path)):
+            if path is None:
+                values[name] = ""
+            else:
+                values[name] = (path.relative_to(self.path.parent).as_posix()
+                                if path.is_relative_to(self.path.parent) else path.as_posix())
         self._write(values)
 
     def _write(self, values: dict[str, object]) -> None:

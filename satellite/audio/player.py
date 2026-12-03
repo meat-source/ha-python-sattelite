@@ -5,6 +5,7 @@ import logging
 import queue
 import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import miniaudio
@@ -45,7 +46,8 @@ class Track:
 
 
 class PortAudioPlayer(AudioPlayer):
-    def __init__(self, device: Device, volume: float, bus: EventBus) -> None:
+    def __init__(self, device: Device, volume: float, bus: EventBus,
+                 wake_sound_path: Path | None = None) -> None:
         self._device: Device = device
         self._volume = volume
         self._tts_volume = volume
@@ -54,6 +56,9 @@ class PortAudioPlayer(AudioPlayer):
         self._lock = threading.Lock()
         self._music: Track | None = None
         self._voice = Track()
+        self._wake_sound_path = wake_sound_path
+        self._wake_samples: PCM | None = None
+        self._cue: Track | None = None
         self._voice_done = threading.Event()
         self._voice_produced = threading.Event()
         self._jobs: queue.Queue[tuple[str, Track]] = queue.Queue(maxsize=1)
@@ -64,20 +69,44 @@ class PortAudioPlayer(AudioPlayer):
 
     def start(self) -> None:
         self._rate = sample_rate(self._device, "output")
+        self._load_wake_sound()
         stream = sd.OutputStream(device=device_id(self._device), samplerate=self._rate,
                                        channels=2, dtype="float32", blocksize=1024, callback=self._mix)
         self._stream = stream
         stream.start()
         self._worker.start()
 
+    def _load_wake_sound(self) -> None:
+        path = self._wake_sound_path
+        if path is None:
+            return
+        try:
+            audio = miniaudio.decode(path.read_bytes(), output_format=miniaudio.SampleFormat.FLOAT32,
+                                     nchannels=2, sample_rate=self._rate)
+            samples = np.asarray(audio.samples, dtype=np.float32).reshape(-1, 2)
+            if not len(samples):
+                raise ValueError("Empty wake sound")
+            self._wake_samples = samples
+        except (OSError, ValueError, miniaudio.DecodeError) as exc:
+            log.warning("Wake sound disabled: %s (%s)", path, exc)
+
     def _on_state(self, event: StateChanged) -> None:
         self._duck = 1.0 if event.current is State.IDLE else 0.15
+        if (event.previous is State.IDLE and event.current is State.LISTENING
+                and self._wake_samples is not None and not self._closed.is_set()):
+            self._cue = Track(remainder=self._wake_samples)
+            log.info("Playing wake sound: %s", self._wake_sound_path)
+        elif event.current is State.SPEAKING:
+            self._cue = None
 
     def _mix(self, output: PCM, _frames: int, _timing: Any, _status: sd.CallbackFlags) -> None:
         output.fill(0)
         music = self._music
         if music is not None and not music.paused and not music.cancel.is_set():
             music.mix(output, self._volume * self._duck)
+        cue = self._cue
+        if cue is not None:
+            cue.mix(output, self._tts_volume)
         produced = self._voice_produced.is_set()
         self._voice.mix(output, self._tts_volume)
         np.clip(output, -1, 1, out=output)
