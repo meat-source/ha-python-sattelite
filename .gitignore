@@ -9,3 +9,6 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.so
+# Satellite runtime configuration and acoustic model
+/satellite/config/config.json
+/vosk-model-small-ru-0.22/

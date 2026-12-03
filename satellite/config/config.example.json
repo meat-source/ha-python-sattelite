@@ -1,0 +1,15 @@
+{
+  "ha_url": "http://192.168.1.4:80",
+  "ha_token": "*******",
+  "wake_word": "жора",
+  "vosk_model_path": "vosk-model-small-ru-0.22",
+  "tts_platform": "tts.silero_tts_enhanced",
+  "input_device": "default",
+  "output_device": "default",
+  "mic_gain": 2.0,
+  "noise_threshold": 0.003,
+  "volume": 0.8,
+  "server_port": 8080,
+  "server_host": "127.0.0.1",
+  "media_api_token": ""
+}

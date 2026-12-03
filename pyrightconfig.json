@@ -1,0 +1,6 @@
+{
+  "include": ["main.py", "satellite"],
+  "venvPath": ".",
+  "venv": ".env",
+  "pythonVersion": "3.11"
+}
