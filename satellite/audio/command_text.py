@@ -11,7 +11,7 @@ from satellite.config.settings import wake_aliases
 from .replacements import WORD_REPLACEMENTS
 
 log = logging.getLogger(__name__)
-MIN_WAKE_SIMILARITY = 0.50
+MIN_WAKE_SIMILARITY = 0.20
 WORD = re.compile(r"[^\W_]+(?:[-'’][^\W_]+)*")
 RUSSIAN_VOWELS = str.maketrans({"о": "а", "ё": "е"})
 
